@@ -51,11 +51,38 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== "production") {
+    // Keep HMR and file watching disabled in dev behind the preview proxy
+    process.env.DISABLE_HMR = "true";
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: "spa",
     });
+
+    // Vite 8 @vite/client unconditionally attempts a WebSocket connection unless
+    // its transport is replaced; serve a no-op transport so HMR stays silent.
+    app.get("/@vite/client", async (req, res, next) => {
+      try {
+        const result = await vite.transformRequest(req.originalUrl || "/@vite/client");
+        if (!result?.code) {
+          return next();
+        }
+        const patched = result.code.replace(
+          /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+          "const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });"
+        );
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, "dist");

@@ -368,3 +368,4 @@ export function exportPdfReport(
 
   doc.save(`${slugify(caseData.title)}-${report.reportId}.pdf`);
 }
+
