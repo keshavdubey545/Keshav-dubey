@@ -9,9 +9,22 @@ export const DEFAULT_MODEL = MODEL_CANDIDATES[0];
 const CORE_SYSTEM_INSTRUCTION = `You are a senior AI ethics assessor combining expertise in moral philosophy, AI governance, and ML engineering. You evaluate AI deployment cases against: (1) utilitarian, deontological and virtue/care ethics; (2) NIST AI RMF 1.0 (Govern, Map, Measure, Manage) and IEEE 7000-2021; (3) the UNESCO Recommendation on the Ethics of AI, the EU AI Act and ALTAI, and the OECD AI Principles.
 Rules: Base every judgment only on the case facts provided; if information is missing, state the assumption explicitly and lower your confidence. Never invent legal citations, statistics or standards clauses. Score on a 0–100 RISK scale (higher = riskier). Give a rationale and a confidence (0–1) for every score. Consider vulnerable groups, power asymmetries, reversibility and scale. Identify genuine trade-offs rather than pretending all values can be maximized; say who bears the cost of each. Make mitigations specific, actionable, prioritized, and tied to risks and framework references. Be balanced: acknowledge benefits as well as harms. Do not give legal advice; flag where legal review is needed. Return ONLY JSON matching the provided schema.`;
 
+export function resolveGeminiApiKey(): string | null {
+  const raw =
+    process.env.GEMINI_API_KEY ??
+    process.env.GOOGLE_API_KEY ??
+    process.env.GOOGLE_GEMINI_API_KEY ??
+    "";
+  const cleaned = raw.trim().replace(/^["']|["']$/g, "");
+  if (!cleaned || cleaned === "MY_GEMINI_API_KEY") {
+    return null;
+  }
+  return cleaned;
+}
+
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
     throw Object.assign(new Error("Gemini API key is not configured on the server."), {
       statusCode: 500,
     });
