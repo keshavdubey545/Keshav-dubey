@@ -1,8 +1,8 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 const MODEL_CANDIDATES = process.env.VERCEL
-  ? ["gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite"]
-  : ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.1-flash-lite"];
+  ? ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+  : ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite"];
 
 export const DEFAULT_MODEL = MODEL_CANDIDATES[0];
 
@@ -127,9 +127,12 @@ async function generateStructuredWithRetry<T>(
 ): Promise<{ data: T; modelVersion: string }> {
   const ai = getAiClient();
   let lastError: unknown = null;
+  let lastTransientError: unknown = null;
 
-  for (const model of MODEL_CANDIDATES) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+  for (let mIdx = 0; mIdx < MODEL_CANDIDATES.length; mIdx++) {
+    const model = MODEL_CANDIDATES[mIdx];
+    const maxAttempts = mIdx === 0 ? 3 : 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const response = await ai.models.generateContent({
           model,
@@ -146,19 +149,29 @@ async function generateStructuredWithRetry<T>(
       } catch (err) {
         lastError = err;
         const msg = ((err as { message?: string })?.message || "").toLowerCase();
+        const status =
+          (err as { status?: number; statusCode?: number })?.statusCode ||
+          (err as { status?: number })?.status;
+
         if (msg.includes("api_key_invalid") || msg.includes("permission_denied")) {
           throw err;
         }
-        if (attempt === 0) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, isTransientError(err) ? 1000 : 400)
-          );
+        if (status === 404 || msg.includes("not_found")) {
+          // Model ID unavailable for this key/environment; move immediately to next candidate
+          break;
+        }
+        if (isTransientError(err)) {
+          lastTransientError = err;
+        }
+        if (attempt < maxAttempts - 1) {
+          const delayMs = isTransientError(err) ? 1200 * (attempt + 1) : 400;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
       }
     }
   }
 
-  throw lastError;
+  throw lastTransientError ?? lastError;
 }
 
 function formatCaseForPrompt(caseData: Record<string, unknown>): string {
