@@ -18,6 +18,7 @@ import { db, handleFirestoreError, OperationType } from "../firebase";
 import { AnalysisReport, Case, CaseRecord, ReportVersion } from "../types";
 
 export interface UserPreferences {
+  displayName: string;
   theme: "light" | "dark";
   lastActiveCaseId: string | null;
   recentAction: string | null;
@@ -80,16 +81,24 @@ function stripUndefined<T>(obj: T): T {
 
 export async function syncUserProfileOnLogin(
   user: User,
-  fallbackTheme: "light" | "dark"
+  fallbackTheme: "light" | "dark",
+  preferredDisplayName?: string
 ): Promise<UserPreferences> {
   const path = `users/${user.uid}`;
   const ref = doc(db, "users", user.uid);
+  const resolvedName = clipStr(
+    (preferredDisplayName || "").trim() ||
+      user.displayName ||
+      user.email?.split("@")[0] ||
+      "Researcher",
+    120
+  );
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       const payload = {
         ownerId: user.uid,
-        displayName: clipStr(user.displayName || "Researcher", 120),
+        displayName: resolvedName,
         email: clipStr(user.email || "", 254),
         theme: fallbackTheme,
         lastActiveCaseId: null,
@@ -99,6 +108,7 @@ export async function syncUserProfileOnLogin(
       };
       await setDoc(ref, payload);
       return {
+        displayName: resolvedName,
         theme: fallbackTheme,
         lastActiveCaseId: null,
         recentAction: payload.recentAction,
@@ -106,8 +116,14 @@ export async function syncUserProfileOnLogin(
     }
 
     const data = snap.data();
+    const nextDisplayName = clipStr(
+      (preferredDisplayName || "").trim() ||
+        user.displayName ||
+        String(data.displayName || "Researcher"),
+      120
+    );
     await updateDoc(ref, {
-      displayName: clipStr(user.displayName || String(data.displayName || "Researcher"), 120),
+      displayName: nextDisplayName,
       email: clipStr(user.email || String(data.email || ""), 254),
       theme: data.theme === "dark" || data.theme === "light" ? data.theme : fallbackTheme,
       lastActiveCaseId: data.lastActiveCaseId ?? null,
@@ -116,6 +132,7 @@ export async function syncUserProfileOnLogin(
     });
 
     return {
+      displayName: nextDisplayName,
       theme: data.theme === "dark" || data.theme === "light" ? data.theme : fallbackTheme,
       lastActiveCaseId: typeof data.lastActiveCaseId === "string" ? data.lastActiveCaseId : null,
       recentAction: typeof data.recentAction === "string" ? data.recentAction : null,

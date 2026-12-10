@@ -1,7 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
-import { AlertCircle, Cloud, Info, LogIn, LogOut, Moon, Sun, X } from "lucide-react";
-import { auth, signInWithGoogle, signOutAccount } from "./firebase";
+import { AlertCircle, Cloud, Info, LogIn, LogOut, Moon, Sun, UserPlus, X } from "lucide-react";
+import AuthModal, { AuthModalMode } from "./components/AuthModal";
+import { auth, signOutAccount } from "./firebase";
 import {
   clearWizardDraftFromFirestore,
   deleteCaseFromFirestore,
@@ -109,6 +110,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>("signin");
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
   const [cloudDraft, setCloudDraft] = useState<{ step: number; caseData: Case } | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -205,15 +208,20 @@ export default function App() {
     }
   };
 
-  const handleSignIn = async () => {
-    setAuthBusy(true);
+  const openAuthModal = (mode: AuthModalMode) => {
     setCloudError(null);
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  };
+
+  const handleAccountCreated = async (displayName: string) => {
+    const current = auth.currentUser;
+    if (!current) return;
     try {
-      await signInWithGoogle();
-    } catch (err) {
-      setCloudError(formatReadableError(err));
-    } finally {
-      setAuthBusy(false);
+      const prefs = await syncUserProfileOnLogin(current, theme, displayName);
+      setUserPrefs(prefs);
+    } catch {
+      // onAuthStateChanged fallback handles initial sync
     }
   };
 
@@ -233,6 +241,7 @@ export default function App() {
     (caseId: string | null, description: string) => {
       if (!user) return;
       setUserPrefs((prev) => ({
+        displayName: prev?.displayName || user.displayName || "Researcher",
         theme: prev?.theme || theme,
         lastActiveCaseId: caseId,
         recentAction: description,
@@ -555,12 +564,12 @@ export default function App() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             {authReady && user ? (
               <div className="flex items-center gap-3">
                 <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
                   <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{user.displayName || user.email}</span>
+                  <span>{userPrefs?.displayName || user.displayName || user.email}</span>
                 </span>
                 <button
                   type="button"
@@ -573,15 +582,26 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                disabled={!authReady || authBusy}
-                onClick={() => void handleSignIn()}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Sign in with Google to Sync</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!authReady}
+                  onClick={() => openAuthModal("signin")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign In</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!authReady}
+                  onClick={() => openAuthModal("signup")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-slate-900 dark:bg-indigo-600 text-white font-medium hover:bg-slate-800 dark:hover:bg-indigo-500 whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Create Account</span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -698,6 +718,12 @@ export default function App() {
           </span>
         </div>
       </footer>
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onAccountCreated={handleAccountCreated}
+      />
     </div>
   );
 }

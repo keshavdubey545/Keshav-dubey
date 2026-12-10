@@ -21,16 +21,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -156,12 +148,12 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
       allow create: if isValidId(userId)
-        && isVerifiedOwner(userId)
+        && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
-        && isVerifiedOwner(userId)
+        && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -171,7 +163,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveCaseId', 'recentAction', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'theme', 'lastActiveCaseId', 'recentAction', 'updatedAt'])
         );
-      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+      allow delete: if isValidId(userId) && isOwner(userId);
 
       // 2. User-Owned Ethics Cases
       match /cases/{caseId} {
@@ -179,13 +171,13 @@ service cloud.firestore {
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(caseId)
-          && isVerifiedOwner(userId)
+          && isOwner(userId)
           && isValidEthicsCase(incoming(), userId, caseId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
           && isValidId(caseId)
-          && isVerifiedOwner(userId)
+          && isOwner(userId)
           && isValidEthicsCase(incoming(), userId, caseId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -200,7 +192,7 @@ service cloud.firestore {
               'latestVersion', 'latestRiskScore', 'latestRiskLevel', 'updatedAt'
             ])
           );
-        allow delete: if isValidId(userId) && isValidId(caseId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(caseId) && isOwner(userId);
 
         // 3. Immutable Report Versions (Master Gate against parent case)
         match /versions/{versionId} {
@@ -209,13 +201,13 @@ service cloud.firestore {
           allow create: if isValidId(userId)
             && isValidId(caseId)
             && isValidId(versionId)
-            && isVerifiedOwner(userId)
+            && isOwner(userId)
             && isValidReportVersion(incoming(), userId, caseId)
             && incoming().createdAt == request.time
             && existsAfter(/databases/$(database)/documents/users/$(userId)/cases/$(caseId))
             && getAfter(/databases/$(database)/documents/users/$(userId)/cases/$(caseId)).data.ownerId == request.auth.uid;
           allow update: if false;
-          allow delete: if isValidId(userId) && isValidId(caseId) && isValidId(versionId) && isVerifiedOwner(userId);
+          allow delete: if isValidId(userId) && isValidId(caseId) && isValidId(versionId) && isOwner(userId);
         }
       }
 
@@ -225,17 +217,17 @@ service cloud.firestore {
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(draftId)
-          && isVerifiedOwner(userId)
+          && isOwner(userId)
           && isValidWizardDraft(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
           && isValidId(draftId)
-          && isVerifiedOwner(userId)
+          && isOwner(userId)
           && isValidWizardDraft(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['step', 'caseData', 'updatedAt']);
-        allow delete: if isValidId(userId) && isValidId(draftId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(draftId) && isOwner(userId);
       }
     }
   }
