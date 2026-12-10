@@ -1,8 +1,29 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 const MODEL_CANDIDATES = process.env.VERCEL
-  ? ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"]
-  : ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite"];
+  ? [
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-pro",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-pro",
+      "gemini-4-neon",
+      "gemini-4-argon",
+      "gemini-4-carbon",
+    ]
+  : [
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-pro",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-pro",
+    ];
 
 export const DEFAULT_MODEL = MODEL_CANDIDATES[0];
 
@@ -109,11 +130,11 @@ function buildConfigForModel(
     seed: 42,
   };
 
-  if (model.startsWith("gemini-4") || model.startsWith("gemini-3")) {
+  if (model.startsWith("gemini-4")) {
     baseConfig.thinkingConfig = {
       thinkingLevel: ThinkingLevel.LOW,
     };
-  } else {
+  } else if (!model.startsWith("gemini-3")) {
     baseConfig.temperature = 0.2;
   }
 
@@ -126,47 +147,69 @@ async function generateStructuredWithRetry<T>(
   responseSchema: Record<string, unknown>
 ): Promise<{ data: T; modelVersion: string }> {
   const ai = getAiClient();
+  const startedAt = Date.now();
+  const maxDurationMs = 45_000;
   let lastError: unknown = null;
   let lastTransientError: unknown = null;
+  const transientCandidates: string[] = [];
 
-  for (let mIdx = 0; mIdx < MODEL_CANDIDATES.length; mIdx++) {
-    const model = MODEL_CANDIDATES[mIdx];
-    const maxAttempts = mIdx === 0 ? 3 : 2;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: taskPrompt,
-          config: buildConfigForModel(model, layerFocus, responseSchema) as never,
-        });
+  // Pass 1: sweep quickly across all candidate models (1 attempt each)
+  for (const model of MODEL_CANDIDATES) {
+    if (Date.now() - startedAt > maxDurationMs) break;
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: taskPrompt,
+        config: buildConfigForModel(model, layerFocus, responseSchema) as never,
+      });
 
-        const text = response.text;
-        if (!text || !text.trim()) {
-          throw new Error("Empty JSON response received from model.");
-        }
-        const data = parseJsonSafe<T>(text);
-        return { data, modelVersion: model };
-      } catch (err) {
-        lastError = err;
-        const msg = ((err as { message?: string })?.message || "").toLowerCase();
-        const status =
-          (err as { status?: number; statusCode?: number })?.statusCode ||
-          (err as { status?: number })?.status;
+      const text = response.text;
+      if (!text || !text.trim()) {
+        throw new Error("Empty JSON response received from model.");
+      }
+      const data = parseJsonSafe<T>(text);
+      return { data, modelVersion: model };
+    } catch (err) {
+      lastError = err;
+      const msg = ((err as { message?: string })?.message || "").toLowerCase();
+      const status =
+        (err as { status?: number; statusCode?: number })?.statusCode ||
+        (err as { status?: number })?.status;
 
-        if (msg.includes("api_key_invalid") || msg.includes("permission_denied")) {
-          throw err;
-        }
-        if (status === 404 || msg.includes("not_found")) {
-          // Model ID unavailable for this key/environment; move immediately to next candidate
-          break;
-        }
-        if (isTransientError(err)) {
-          lastTransientError = err;
-        }
-        if (attempt < maxAttempts - 1) {
-          const delayMs = isTransientError(err) ? 1200 * (attempt + 1) : 400;
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
-        }
+      if (msg.includes("api_key_invalid")) {
+        throw err;
+      }
+      if (isTransientError(err)) {
+        lastTransientError = err;
+        transientCandidates.push(model);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      } else if (status === 404 || msg.includes("not_found") || status === 400) {
+        // Unsupported model ID or parameter on this endpoint; continue immediately
+        continue;
+      }
+    }
+  }
+
+  // Pass 2: brief retry on the top models that failed transiently
+  for (const model of transientCandidates.slice(0, 3)) {
+    if (Date.now() - startedAt > maxDurationMs) break;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: taskPrompt,
+        config: buildConfigForModel(model, layerFocus, responseSchema) as never,
+      });
+      const text = response.text;
+      if (!text || !text.trim()) {
+        throw new Error("Empty JSON response received from model.");
+      }
+      const data = parseJsonSafe<T>(text);
+      return { data, modelVersion: model };
+    } catch (err) {
+      lastError = err;
+      if (isTransientError(err)) {
+        lastTransientError = err;
       }
     }
   }
