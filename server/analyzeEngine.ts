@@ -1,31 +1,41 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
+const VERCEL_MODEL_CANDIDATES = [
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-pro",
+  "gemini-pro-latest",
+  "gemini-4-neon",
+  "gemini-4-argon",
+  "gemini-4-carbon",
+];
+
+const DEFAULT_MODEL_CANDIDATES = [
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-3.1-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-pro",
+];
+
 const MODEL_CANDIDATES = process.env.VERCEL
-  ? [
-      "gemini-4-hydrogen",
-      "gemini-3.8-flash",
-      "gemini-3.1-flash-lite",
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-pro",
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
-      "gemini-2.5-pro",
-      "gemini-4-neon",
-      "gemini-4-argon",
-      "gemini-4-carbon",
-    ]
-  : [
-      "gemini-4-hydrogen",
-      "gemini-3.8-flash",
-      "gemini-3.1-flash-lite",
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-pro",
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
-      "gemini-2.5-pro",
-    ];
+  ? VERCEL_MODEL_CANDIDATES
+  : DEFAULT_MODEL_CANDIDATES;
 
 export const DEFAULT_MODEL = MODEL_CANDIDATES[0];
+
+let lastWorkingModel: string | null = null;
+let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
 
 const CORE_SYSTEM_INSTRUCTION = `You are a senior AI ethics assessor combining expertise in moral philosophy, AI governance, and ML engineering. You evaluate AI deployment cases against: (1) utilitarian, deontological and virtue/care ethics; (2) NIST AI RMF 1.0 (Govern, Map, Measure, Manage) and IEEE 7000-2021; (3) the UNESCO Recommendation on the Ethics of AI, the EU AI Act and ALTAI, and the OECD AI Principles.
 Rules: Base every judgment only on the case facts provided; if information is missing, state the assumption explicitly and lower your confidence. Never invent legal citations, statistics or standards clauses. Score on a 0–100 RISK scale (higher = riskier). Give a rationale and a confidence (0–1) for every score. Consider vulnerable groups, power asymmetries, reversibility and scale. Identify genuine trade-offs rather than pretending all values can be maximized; say who bears the cost of each. Make mitigations specific, actionable, prioritized, and tied to risks and framework references. Be balanced: acknowledge benefits as well as harms. Do not give legal advice; flag where legal review is needed. Return ONLY JSON matching the provided schema.`;
@@ -43,21 +53,24 @@ export function resolveGeminiApiKey(): string | null {
   return cleaned;
 }
 
-function getAiClient(): GoogleGenAI {
+function getAiClient(): { ai: GoogleGenAI; apiKey: string } {
   const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
     throw Object.assign(new Error("Gemini API key is not configured on the server."), {
       statusCode: 500,
     });
   }
-  return new GoogleGenAI({
+  return {
     apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+    ai: new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    }),
+  };
 }
 
 function repairJsonString(raw: string): string {
@@ -134,11 +147,65 @@ function buildConfigForModel(
     baseConfig.thinkingConfig = {
       thinkingLevel: ThinkingLevel.LOW,
     };
-  } else if (!model.startsWith("gemini-3")) {
+  } else if (!model.startsWith("gemini-3") && !model.includes("flash-latest") && !model.includes("pro-latest")) {
     baseConfig.temperature = 0.2;
   }
 
   return baseConfig;
+}
+
+async function discoverPublicModels(apiKey: string, exclude: Set<string>): Promise<string[]> {
+  const now = Date.now();
+  if (cachedDiscoveredModels && now - cachedDiscoveredModels.fetchedAt < 5 * 60_000) {
+    return cachedDiscoveredModels.models.filter((m) => !exclude.has(m));
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
+      headers: {
+        "x-goog-api-key": apiKey,
+        "User-Agent": "aistudio-build",
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const discovered = (json.models || [])
+      .filter((m) => {
+        const name = (m.name || "").replace(/^models\//, "").toLowerCase();
+        const methods = m.supportedGenerationMethods || [];
+        if (!name || !methods.includes("generateContent")) return false;
+        if (!name.startsWith("gemini-")) return false;
+        if (
+          name.includes("1.5") ||
+          name.includes("2.0") ||
+          name.includes("tts") ||
+          name.includes("image") ||
+          name.includes("audio") ||
+          name.includes("live") ||
+          name.includes("transcribe") ||
+          name.includes("translate") ||
+          name.includes("embedding") ||
+          name.includes("robotics") ||
+          name.includes("computer-use")
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((m) => (m.name || "").replace(/^models\//, ""));
+
+    cachedDiscoveredModels = { models: discovered, fetchedAt: now };
+    return discovered.filter((m) => !exclude.has(m));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function generateStructuredWithRetry<T>(
@@ -146,16 +213,19 @@ async function generateStructuredWithRetry<T>(
   layerFocus: string,
   responseSchema: Record<string, unknown>
 ): Promise<{ data: T; modelVersion: string }> {
-  const ai = getAiClient();
+  const { ai, apiKey } = getAiClient();
   const startedAt = Date.now();
   const maxDurationMs = 45_000;
   let lastError: unknown = null;
   let lastTransientError: unknown = null;
   const transientCandidates: string[] = [];
+  const attemptTrace: string[] = [];
 
-  // Pass 1: sweep quickly across all candidate models (1 attempt each)
-  for (const model of MODEL_CANDIDATES) {
-    if (Date.now() - startedAt > maxDurationMs) break;
+  const orderedCandidates = lastWorkingModel
+    ? [lastWorkingModel, ...MODEL_CANDIDATES.filter((m) => m !== lastWorkingModel)]
+    : [...MODEL_CANDIDATES];
+
+  const trySingleModel = async (model: string): Promise<{ data: T; modelVersion: string } | null> => {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -168,6 +238,7 @@ async function generateStructuredWithRetry<T>(
         throw new Error("Empty JSON response received from model.");
       }
       const data = parseJsonSafe<T>(text);
+      lastWorkingModel = model;
       return { data, modelVersion: model };
     } catch (err) {
       lastError = err;
@@ -176,45 +247,54 @@ async function generateStructuredWithRetry<T>(
         (err as { status?: number; statusCode?: number })?.statusCode ||
         (err as { status?: number })?.status;
 
+      attemptTrace.push(`${model}:${status || "err"}`);
+
       if (msg.includes("api_key_invalid")) {
         throw err;
       }
       if (isTransientError(err)) {
         lastTransientError = err;
-        transientCandidates.push(model);
-        await new Promise((resolve) => setTimeout(resolve, 350));
-      } else if (status === 404 || msg.includes("not_found") || status === 400) {
-        // Unsupported model ID or parameter on this endpoint; continue immediately
-        continue;
+        if (!transientCandidates.includes(model)) {
+          transientCandidates.push(model);
+        }
       }
+      return null;
+    }
+  };
+
+  // Pass 1: sweep quickly across all ordered candidate models (no artificial delay between different models)
+  const triedSet = new Set<string>();
+  for (const model of orderedCandidates) {
+    if (Date.now() - startedAt > maxDurationMs) break;
+    triedSet.add(model);
+    const result = await trySingleModel(model);
+    if (result) return result;
+  }
+
+  // Pass 1b: if all static candidates failed, discover live available models on this API key
+  if (Date.now() - startedAt < maxDurationMs - 8000) {
+    const dynamicModels = await discoverPublicModels(apiKey, triedSet);
+    for (const model of dynamicModels.slice(0, 5)) {
+      if (Date.now() - startedAt > maxDurationMs) break;
+      triedSet.add(model);
+      const result = await trySingleModel(model);
+      if (result) return result;
     }
   }
 
   // Pass 2: brief retry on the top models that failed transiently
   for (const model of transientCandidates.slice(0, 3)) {
     if (Date.now() - startedAt > maxDurationMs) break;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: taskPrompt,
-        config: buildConfigForModel(model, layerFocus, responseSchema) as never,
-      });
-      const text = response.text;
-      if (!text || !text.trim()) {
-        throw new Error("Empty JSON response received from model.");
-      }
-      const data = parseJsonSafe<T>(text);
-      return { data, modelVersion: model };
-    } catch (err) {
-      lastError = err;
-      if (isTransientError(err)) {
-        lastTransientError = err;
-      }
-    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const result = await trySingleModel(model);
+    if (result) return result;
   }
 
-  throw lastTransientError ?? lastError;
+  const finalErr = (lastTransientError ?? lastError) as Error & { attemptTrace?: string[] };
+  if (finalErr && typeof finalErr === "object") {
+    finalErr.attemptTrace = attemptTrace;
+  }
+  throw finalErr;
 }
 
 function formatCaseForPrompt(caseData: Record<string, unknown>): string {
@@ -244,10 +324,19 @@ function extractReadableErrorMessage(rawMessage: string): string {
 }
 
 export function formatApiError(err: unknown): { status: number; error: string } {
-  const errorObj = err as { status?: number; statusCode?: number; message?: string };
+  const errorObj = err as {
+    status?: number;
+    statusCode?: number;
+    message?: string;
+    attemptTrace?: string[];
+  };
   const rawMessage = errorObj?.message || "Analysis request failed.";
   const readable = extractReadableErrorMessage(rawMessage);
   const lower = readable.toLowerCase();
+  const traceSuffix =
+    Array.isArray(errorObj?.attemptTrace) && errorObj.attemptTrace.length > 0
+      ? ` [Tried: ${errorObj.attemptTrace.slice(0, 8).join(", ")}]`
+      : "";
 
   let status = errorObj?.statusCode || errorObj?.status || 500;
   let userMessage = "Failed to complete AI ethics evaluation layer.";
@@ -259,20 +348,21 @@ export function formatApiError(err: unknown): { status: number; error: string } 
   } else if (lower.includes("resource_exhausted") || status === 429) {
     status = 429;
     userMessage =
-      "Gemini API rate limit or quota reached. Please wait a moment and retry.";
+      "Gemini API rate limit or quota reached. Please wait a moment and retry." + traceSuffix;
   } else if (lower.includes("high demand") || lower.includes("unavailable") || status === 503) {
     status = 503;
     userMessage =
-      "The Gemini API is temporarily experiencing high demand. Please click Retry Analysis in a moment.";
+      "The Gemini API is temporarily experiencing high demand. Please click Retry Analysis in a moment." +
+      traceSuffix;
   } else if (lower.includes("not_found") || status === 404) {
     status = 404;
-    userMessage = "Requested Gemini model was unavailable.";
+    userMessage = "Requested Gemini model was unavailable." + traceSuffix;
   } else if (lower.includes("not configured")) {
     status = 500;
     userMessage =
       "Server Gemini API key is not configured. Set GEMINI_API_KEY in your environment variables.";
   } else if (readable) {
-    userMessage = readable;
+    userMessage = readable + traceSuffix;
   }
 
   return { status, error: userMessage };
